@@ -79,7 +79,7 @@ exports[`MCP tool surface > lists the same tools, schemas and annotations 1`] = 
       "openWorldHint": false,
       "readOnlyHint": false,
     },
-    "description": "Record an expense. expenseDate defaults to today; subtype must belong to the category.",
+    "description": "Record an expense. expenseDate defaults to today; subtype must belong to the category. category is optional: left out, it is chosen from the description (a merchant rule, then the category of your latest expense at that merchant, then the AI model when AI is on, else other), and categorySource in the answer says which. A subtype alone sets its category.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -91,20 +91,27 @@ exports[`MCP tool surface > lists the same tools, schemas and annotations 1`] = 
           ],
         },
         "category": {
-          "enum": [
-            "housing",
-            "groceries",
-            "transport",
-            "car",
-            "utilities",
-            "health",
-            "entertainment",
-            "shopping",
-            "education",
-            "travel",
-            "other",
+          "anyOf": [
+            {
+              "enum": [
+                "housing",
+                "groceries",
+                "transport",
+                "car",
+                "utilities",
+                "health",
+                "entertainment",
+                "shopping",
+                "education",
+                "travel",
+                "other",
+              ],
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
           ],
-          "type": "string",
         },
         "description": {
           "maxLength": 120,
@@ -140,7 +147,6 @@ exports[`MCP tool surface > lists the same tools, schemas and annotations 1`] = 
       "required": [
         "description",
         "amount",
-        "category",
       ],
       "type": "object",
     },
