@@ -6,6 +6,7 @@ const logged = vi.hoisted(() => [] as string[]);
 vi.mock("@/lib/log", async (importOriginal) => (await import("@/test/log-lines")).memoryLogModule(await importOriginal(), logged));
 vi.mock("@/lib/repositories", () => import("@/test/fakes/repositories"));
 
+import { getBucharestToday } from "@/lib/calendar";
 import { DomainError } from "@/lib/errors";
 import type { ExpenseRepository } from "@/lib/expenses/repository";
 import { HttpError } from "@/lib/http/errors";
@@ -181,7 +182,65 @@ describe("MCP server", () => {
       const result = await call("add_expense", fuel);
 
       expect(result.isError).toBeFalsy();
-      expect(result.structuredContent).toEqual({ expense: stored });
+      expect(result.structuredContent).toEqual({ expense: stored, categorySource: "given" });
+    });
+
+    describe("without a category", () => {
+      const lunch = { description: "Bistro Central", amount: 42 };
+
+      it("takes the category of the latest expense at the same merchant", async () => {
+        repositories.expenses.expenses.set("owner", [
+          anExpense({ id: "earlier", description: "BISTRO CENTRAL", category: "entertainment", expenseDate: getBucharestToday() }),
+        ]);
+
+        const result = await call("add_expense", lunch);
+
+        expect(result.isError).toBeFalsy();
+        expect(expenses.create).toHaveBeenCalledWith("owner", expect.objectContaining({ category: "entertainment", subtype: null }));
+        expect(result.structuredContent).toMatchObject({ categorySource: "history" });
+      });
+
+      it("saves it as Other when nothing knows the merchant and AI is off", async () => {
+        const result = await call("add_expense", lunch);
+
+        expect(result.isError).toBeFalsy();
+        expect(expenses.create).toHaveBeenCalledWith("owner", expect.objectContaining({ category: "other", subtype: null }));
+        expect(result.structuredContent).toMatchObject({ categorySource: "default" });
+      });
+
+      it("reads the category from a subtype sent alone", async () => {
+        const result = await call("add_expense", { ...lunch, subtype: "car_fuel" });
+
+        expect(expenses.create).toHaveBeenCalledWith("owner", expect.objectContaining({ category: "car", subtype: "car_fuel" }));
+        expect(result.structuredContent).toMatchObject({ categorySource: "given" });
+      });
+
+      it("treats a null category as left out", async () => {
+        const result = await call("add_expense", { ...lunch, category: null });
+
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({ categorySource: "default" });
+      });
+
+      it("checks the amount's currency before reading any history", async () => {
+        repositories.account.currencies.set("owner", "RON");
+        const history = vi.spyOn(repositories.expenses, "recentCategoriesByMerchant");
+
+        const result = await call("add_expense", { ...lunch, amount: "42 EUR" });
+
+        expect(result.isError).toBe(true);
+        expect(history).not.toHaveBeenCalled();
+        expect(expenses.create).not.toHaveBeenCalled();
+      });
+
+      it("tells the client the category is optional", async () => {
+        const client = await connect();
+        const { tools } = await client.listTools();
+        const tool = tools.find((candidate) => candidate.name === "add_expense");
+
+        expect(tool?.inputSchema.required).not.toContain("category");
+        expect(tool?.description).toContain("categorySource");
+      });
     });
   });
 

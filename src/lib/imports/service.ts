@@ -62,7 +62,7 @@ export type CreateDraftDependencies = {
  * (and, for a kid, have the permission), so everything else about an upload is as it was without
  * AI. The kill switch and the budgets are the gate's, checked by `structured` before each call.
  */
-async function statementAi(userId: string, dependencies: StructuredDependencies | undefined): Promise<StatementAi | null> {
+export async function statementAi(userId: string, dependencies: StructuredDependencies | undefined): Promise<StatementAi | null> {
   const { aiGate, expenses } = getRepositories();
   let access: Awaited<ReturnType<typeof aiGate.access>>;
   try {

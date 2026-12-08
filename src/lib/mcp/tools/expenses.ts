@@ -1,6 +1,9 @@
 import { z } from "zod";
 
 import { DomainError } from "@/lib/errors";
+import { chooseExpenseCategory } from "@/lib/expenses/auto-category";
+import { SUBTYPE_CATEGORIES, type ExpenseSubtype } from "@/lib/expenses/categories";
+import { addRequestFields } from "@/lib/log/request-context";
 import { normalizeAmountInput } from "@/lib/mcp/amount-text";
 import { createExpense, getDashboardData, getMonthlyLedger, updateExpense } from "@/lib/expenses/service";
 import { CREATE, defineTool, DELETE, READ, UPDATE } from "@/lib/mcp/define-tool";
@@ -13,7 +16,13 @@ import {
   isValidDate,
   isValidMonth,
 } from "@/lib/calendar";
-import { expenseAmountInput, expensePatchSchema, expenseSchema, hasExpenseChange } from "@/lib/validation/expense";
+import {
+  expenseAmountInput,
+  expensePatchSchema,
+  expenseSchema,
+  hasExpenseChange,
+  SUBTYPE_CATEGORY_MESSAGE,
+} from "@/lib/validation/expense";
 import { idSchema } from "@/lib/validation/primitives";
 
 const fields = expenseSchema.shape;
@@ -32,14 +41,31 @@ const spendingSummarySchema = z.object({
 /** The currency an amount's text named ("59,41 RON"), set by `normalizeAmountInput`; checked in `run`. */
 const amountCurrency = z.string().optional();
 
+/** Whether `input` leaves `key` out (or sends it as undefined or null). */
+function lacks(input: object, key: string) {
+  return !(key in input) || (input as Record<string, unknown>)[key] == null;
+}
+
 const addExpenseSchema = z.preprocess(
   (value) => {
     const input = normalizeAmountInput(value);
-    return input && typeof input === "object" && !("expenseDate" in input && input.expenseDate !== undefined)
-      ? { ...input, expenseDate: getBucharestToday() }
-      : input;
+    if (!input || typeof input !== "object") return input;
+    const filled: Record<string, unknown> = { ...input };
+    if (lacks(input, "expenseDate")) filled.expenseDate = getBucharestToday();
+    // A subtype names its category: "car_fuel" alone is Car › Fuel.
+    const subtype = filled.subtype;
+    if (lacks(input, "category") && typeof subtype === "string" && subtype in SUBTYPE_CATEGORIES) {
+      filled.category = SUBTYPE_CATEGORIES[subtype as ExpenseSubtype];
+    }
+    if (lacks(filled, "category")) delete filled.category;
+    return filled;
   },
-  expenseSchema.safeExtend({ amountCurrency }),
+  // `expenseSchema`'s fields and subtype check, with the category optional: one left out is chosen in `run`.
+  z.object({ ...fields, category: fields.category.optional(), amountCurrency }).superRefine((expense, context) => {
+    if (expense.subtype && expense.category && SUBTYPE_CATEGORIES[expense.subtype] !== expense.category) {
+      context.addIssue({ code: "custom", path: ["subtype"], message: SUBTYPE_CATEGORY_MESSAGE });
+    }
+  }),
 );
 
 // The REST patch's own schema plus the id, so both transports check a change the same way.
@@ -86,14 +112,28 @@ export const expenseTools = [
   defineTool({
     name: "add_expense",
     title: "Add expense",
-    description: "Record an expense. expenseDate defaults to today; subtype must belong to the category.",
+    description: "Record an expense. expenseDate defaults to today; subtype must belong to the category. "
+      + "category is optional: left out, it is chosen from the description (a merchant rule, then the category of "
+      + "your latest expense at that merchant, then the AI model when AI is on, else other), and categorySource in "
+      + "the answer says which. A subtype alone sets its category.",
     schema: addExpenseSchema,
-    shape: { ...fields, amount: expenseAmountInput.describe(AMOUNT_DESCRIPTION), expenseDate: fields.expenseDate.optional() },
+    shape: {
+      ...fields,
+      amount: expenseAmountInput.describe(AMOUNT_DESCRIPTION),
+      category: fields.category.nullable().optional(),
+      expenseDate: fields.expenseDate.optional(),
+    },
     annotations: CREATE,
     module: "expenses",
-    run: async ({ amountCurrency: currency, ...input }, { userId }) => {
+    run: async ({ amountCurrency: currency, category, subtype, ...input }, { userId }) => {
+      // Before choosing a category, so a refused amount never costs a model call.
       await checkAmountCurrency(userId, currency);
-      return { expense: await createExpense(userId, input) };
+      const chosen = category
+        ? { category, subtype, source: "given" as const }
+        : await chooseExpenseCategory(userId, input.description);
+      addRequestFields({ categorySource: chosen.source });
+      const expense = await createExpense(userId, { ...input, category: chosen.category, subtype: chosen.subtype });
+      return { expense, categorySource: chosen.source };
     },
   }),
   defineTool({
