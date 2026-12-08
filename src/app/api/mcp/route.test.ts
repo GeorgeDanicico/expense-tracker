@@ -78,18 +78,17 @@ const basic = (email: string, password = PASSWORD) => ({
   Authorization: `Basic ${Buffer.from(`${email}:${password}`).toString("base64")}`,
 });
 
-function sseMessages(text: string) {
-  return text
-    .split("\n")
-    .filter((line) => line.startsWith("data: ") && line.length > 6)
-    .map((line) => JSON.parse(line.slice(6)));
+/** The JSON-RPC messages of a response: the route answers plain JSON, one message or a batch. */
+function rpcMessages(text: string) {
+  const body = JSON.parse(text);
+  return Array.isArray(body) ? body : [body];
 }
 
 /** Calls list_expenses and returns the ids of the expenses it lists. */
 async function listedExpenseIds(headers: Record<string, string>) {
   const response = await POST(rpc(listExpenses, headers));
   expect(response.status).toBe(200);
-  const [message] = sseMessages(await response.text());
+  const [message] = rpcMessages(await response.text());
   return (message.result.structuredContent.expenses as { id: string }[]).map((expense) => expense.id);
 }
 
@@ -162,6 +161,45 @@ describe("/api/mcp", () => {
       expect(lines[0]).not.toHaveProperty("userId");
       expect(response.headers.get("x-request-id")).toBe(lines[0].requestId);
       expect(response.headers.get("x-request-id")).not.toBe("Forged123456");
+    });
+
+    it("answers plain JSON, and logs the tool, its method and its spans after it ran", async () => {
+      const { token } = personalToken(userA);
+      const response = await POST(rpc(listExpenses, bearer(token)));
+
+      expect(response.headers.get("content-type")).toContain("application/json");
+      const [message] = rpcMessages(await response.text());
+      expect(message.result.isError).toBeUndefined();
+      const [line] = loggedLines(requestLog, "request");
+      expect(line).toEqual(expect.objectContaining({ mcpMethod: "tools/call", mcpTool: "list_expenses" }));
+      expect(line).not.toHaveProperty("mcpError");
+    });
+
+    it("logs a refused tool call's message and field names, never the values sent", async () => {
+      const { token } = personalToken(userA);
+      const addExpense = {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "add_expense", arguments: { description: "Secret lunch", amount: "abc", category: "groceries" } },
+      };
+      const response = await POST(rpc(addExpense, bearer(token)));
+
+      const [message] = rpcMessages(await response.text());
+      expect(message.result.isError).toBe(true);
+      const [line] = loggedLines(requestLog, "request");
+      expect(line).toEqual(expect.objectContaining({ mcpTool: "add_expense", mcpError: expect.any(String), mcpErrorFields: ["amount"] }));
+      expect(JSON.stringify(line)).not.toContain("Secret lunch");
+      expect(JSON.stringify(line)).not.toContain("abc");
+    });
+
+    it("names the method of a call that isn't a tool call", async () => {
+      const { token } = personalToken(userA);
+      await (await POST(rpc(initialize, bearer(token)))).text();
+
+      const [line] = loggedLines(requestLog, "request");
+      expect(line).toEqual(expect.objectContaining({ mcpMethod: "initialize" }));
+      expect(line).not.toHaveProperty("mcpTool");
     });
 
     it("writes one line with the token's user for a tool call", async () => {
@@ -535,7 +573,7 @@ describe("/api/mcp", () => {
 
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("private, no-store, max-age=0");
-      const [message] = sseMessages(await response.text());
+      const [message] = rpcMessages(await response.text());
       expect(message).toMatchObject({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18" } });
     });
 

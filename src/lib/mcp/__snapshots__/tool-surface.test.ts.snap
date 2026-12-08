@@ -84,7 +84,7 @@ exports[`MCP tool surface > lists the same tools, schemas and annotations 1`] = 
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "amount": {
-          "description": "A positive amount in the account currency, at most two decimal places, like 12.50",
+          "description": "A positive amount in the account currency, at most two decimal places, like 12.50. Text like "59,41 RON" is read as 59.41 when RON is the account currency.",
           "type": [
             "number",
             "string",
@@ -159,7 +159,7 @@ exports[`MCP tool surface > lists the same tools, schemas and annotations 1`] = 
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "amount": {
-          "description": "A positive amount in the account currency, at most two decimal places, like 12.50",
+          "description": "A positive amount in the account currency, at most two decimal places, like 12.50. Text like "59,41 RON" is read as 59.41 when RON is the account currency.",
           "type": [
             "number",
             "string",

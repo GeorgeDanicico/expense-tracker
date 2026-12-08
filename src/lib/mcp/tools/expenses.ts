@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { DomainError } from "@/lib/errors";
+import { normalizeAmountInput } from "@/lib/mcp/amount-text";
 import { createExpense, getDashboardData, getMonthlyLedger, updateExpense } from "@/lib/expenses/service";
 import { CREATE, defineTool, DELETE, READ, UPDATE } from "@/lib/mcp/define-tool";
 import { parseAnalyticsFilters } from "@/lib/expenses/url-state";
@@ -27,15 +29,36 @@ const spendingSummarySchema = z.object({
   if (!valid) context.addIssue({ code: "custom", path: ["date"], message: "Use YYYY-MM for months or YYYY-MM-DD for days." });
 });
 
+/** The currency an amount's text named ("59,41 RON"), set by `normalizeAmountInput`; checked in `run`. */
+const amountCurrency = z.string().optional();
+
 const addExpenseSchema = z.preprocess(
-  (value) => value && typeof value === "object" && !("expenseDate" in value && value.expenseDate !== undefined)
-    ? { ...value, expenseDate: getBucharestToday() }
-    : value,
-  expenseSchema,
+  (value) => {
+    const input = normalizeAmountInput(value);
+    return input && typeof input === "object" && !("expenseDate" in input && input.expenseDate !== undefined)
+      ? { ...input, expenseDate: getBucharestToday() }
+      : input;
+  },
+  expenseSchema.safeExtend({ amountCurrency }),
 );
 
 // The REST patch's own schema plus the id, so both transports check a change the same way.
-const updateExpenseSchema = expensePatchSchema.safeExtend({ id: idSchema() }).refine(hasExpenseChange, "Provide at least one change.");
+const updateExpenseFields = expensePatchSchema.safeExtend({ id: idSchema(), amountCurrency });
+const updateExpenseSchema = z.preprocess(
+  normalizeAmountInput,
+  updateExpenseFields.refine(hasExpenseChange, "Provide at least one change."),
+);
+
+const AMOUNT_DESCRIPTION = 'A positive amount in the account currency, at most two decimal places, like 12.50. Text like "59,41 RON" is read as 59.41 when RON is the account currency.';
+
+/** Refuses an amount whose text named another currency than the account's: it is never converted. */
+async function checkAmountCurrency(userId: string, currency: string | undefined) {
+  if (!currency) return;
+  const accountCurrency = await getRepositories().account.getCurrency(userId);
+  if (currency === accountCurrency) return;
+  const message = `The amount is in ${currency}, but this account records ${accountCurrency}. Convert it first.`;
+  throw new DomainError(message, 422, { amount: [message] });
+}
 
 export const expenseTools = [
   defineTool({
@@ -65,21 +88,25 @@ export const expenseTools = [
     title: "Add expense",
     description: "Record an expense. expenseDate defaults to today; subtype must belong to the category.",
     schema: addExpenseSchema,
-    shape: { ...fields, amount: expenseAmountInput, expenseDate: fields.expenseDate.optional() },
+    shape: { ...fields, amount: expenseAmountInput.describe(AMOUNT_DESCRIPTION), expenseDate: fields.expenseDate.optional() },
     annotations: CREATE,
     module: "expenses",
-    run: async (input, { userId }) => ({ expense: await createExpense(userId, input) }),
+    run: async ({ amountCurrency: currency, ...input }, { userId }) => {
+      await checkAmountCurrency(userId, currency);
+      return { expense: await createExpense(userId, input) };
+    },
   }),
   defineTool({
     name: "update_expense",
     title: "Update expense",
     description: "Change fields of an expense. Changing the category clears a subtype that no longer fits.",
     schema: updateExpenseSchema,
-    shape: { ...updateExpenseSchema.shape, amount: expenseAmountInput.optional() },
+    shape: { ...expensePatchSchema.shape, id: idSchema(), amount: expenseAmountInput.describe(AMOUNT_DESCRIPTION).optional() },
     annotations: UPDATE,
     module: "expenses",
     notFound: "Expense not found.",
-    run: async ({ id, ...patch }, { userId }) => {
+    run: async ({ id, amountCurrency: currency, ...patch }, { userId }) => {
+      await checkAmountCurrency(userId, currency);
       const expense = await updateExpense(userId, id, patch);
       return expense && { expense };
     },
