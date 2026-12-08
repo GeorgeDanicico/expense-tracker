@@ -4,8 +4,9 @@ import { getEnv } from "@/lib/env";
 import { clientKey } from "@/lib/http/client-ip";
 import { mcpIpRequests, mcpUserRequests, TOO_MANY_REQUESTS } from "@/lib/http/rate-limit";
 import { logRequest } from "@/lib/http/request-log";
+import type { LogFields } from "@/lib/log";
 import { json, PRIVATE_HEADERS, tooManyRequests } from "@/lib/http/route";
-import { setRequestUser } from "@/lib/log/request-context";
+import { addRequestFields, setRequestUser } from "@/lib/log/request-context";
 import { authenticateMcpRequest, readMcpAuthorization } from "@/lib/mcp/auth";
 import { mcpBearerChallenge, mcpResourceOrigin } from "@/lib/mcp/authorization-server";
 import { createMcpServer } from "@/lib/mcp/server";
@@ -95,12 +96,70 @@ async function handle(request: Request) {
   const userWait = mcpUserRequests.take(session.userId);
   if (userWait > 0) return tooManyRequests(TOO_MANY_REQUESTS, userWait);
 
+  addRequestFields(await describeRpcRequest(request));
+
   const server = createMcpServer({ userId: session.userId, email: session.email });
-  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  // JSON, not an SSE stream: the response then waits for the tool, so the request line is written
+  // after it ran, with its spans and outcome. A streamed answer let the line go out first, empty.
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
 
   const response = await session.run(() => transport.handleRequest(request));
+  addRequestFields(await describeRpcResponse(response));
   return withPrivateHeaders(response);
+}
+
+/** Longest error message the request line keeps. */
+const MAX_LOGGED_ERROR = 200;
+
+type RpcMessage = { method?: unknown; params?: { name?: unknown } };
+
+/**
+ * The JSON-RPC method of the request and, for a tool call, the tool it names, for the request line:
+ * set before the call runs, so a call refused before its handler is still named. Never the arguments.
+ */
+async function describeRpcRequest(request: Request): Promise<Record<string, string>> {
+  let body: unknown;
+  try {
+    body = await request.clone().json();
+  } catch {
+    return { mcpMethod: "invalid_json" };
+  }
+  if (Array.isArray(body)) return { mcpMethod: "batch" };
+  const { method, params } = (body ?? {}) as RpcMessage;
+  return {
+    ...(typeof method === "string" && { mcpMethod: method.slice(0, 64) }),
+    ...(method === "tools/call" && typeof params?.name === "string" && { mcpTool: params.name.slice(0, 64) }),
+  };
+}
+
+/**
+ * Whether the answer was an error, and its message: a JSON-RPC error, or a tool result with `isError`
+ * (a refusal or a schema check, which HTTP still answers 200). The field names of a refusal come
+ * along; the values sent never do.
+ */
+async function describeRpcResponse(response: Response): Promise<LogFields> {
+  if (!response.headers.get("content-type")?.includes("application/json")) return {};
+  let body: unknown;
+  try {
+    body = await response.clone().json();
+  } catch {
+    return {};
+  }
+  const message = (Array.isArray(body) ? body[0] : body) as {
+    error?: { message?: unknown };
+    result?: { isError?: unknown; structuredContent?: { error?: unknown; fieldErrors?: unknown }; content?: { text?: unknown }[] };
+  } | undefined;
+  if (message?.error) {
+    return { mcpError: String(message.error.message ?? "JSON-RPC error").slice(0, MAX_LOGGED_ERROR) };
+  }
+  if (message?.result?.isError !== true) return {};
+  const structured = message.result.structuredContent;
+  const text = structured?.error ?? message.result.content?.[0]?.text ?? "Tool error";
+  const fieldErrors = structured?.fieldErrors;
+  const fields: LogFields = { mcpError: String(text).slice(0, MAX_LOGGED_ERROR) };
+  if (fieldErrors && typeof fieldErrors === "object") fields.mcpErrorFields = Object.keys(fieldErrors);
+  return fields;
 }
 
 /**

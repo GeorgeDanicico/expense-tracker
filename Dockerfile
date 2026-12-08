@@ -33,12 +33,13 @@ ENV NODE_ENV=production \
 RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
     /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-v1.22.22
 
-# CVE-2025-6020 (linux-pam, HIGH): Debian fixed it in 1.5.2-6+deb12u3, but the newest
-# node:24-bookworm-slim (27 November 2026) still ships deb12u2, so Trivy fails the build. Upgrade
-# only these packages; drop this once the digest above moves to an image that has the fix.
+# HIGH CVEs Debian has fixed but the pinned node:24-bookworm-slim still ships, so Trivy fails the
+# build: CVE-2025-6020 (linux-pam, fixed in 1.5.2-6+deb12u3), CVE-2026-124851 (libzstd1, fixed in
+# 1.5.4+dfsg2-5+deb12u1) and CVE-2026-85091 (zlib1g, fixed in 1:1.2.13.dfsg-1+deb12u1). Upgrade only
+# these packages; drop each once the digest above moves to an image that has its fix.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade \
-       libpam0g libpam-modules libpam-modules-bin libpam-runtime \
+       libpam0g libpam-modules libpam-modules-bin libpam-runtime libzstd1 zlib1g \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder --chown=node:node /app/.next/standalone ./

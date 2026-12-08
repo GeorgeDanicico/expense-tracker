@@ -249,6 +249,55 @@ describe("MCP server", () => {
       expect(expenses.create).toHaveBeenCalledWith("owner", expect.objectContaining({ amount: expected }));
     });
 
+    describe("as a phone sends it", () => {
+      beforeEach(() => {
+        repositories.account.currencies.set("owner", "RON");
+        expenses.create.mockResolvedValue(stored);
+        expenses.update.mockResolvedValue(stored);
+      });
+
+      it.each([
+        ["59,41 RON", 59.41],
+        ["59,41 lei", 59.41],
+        ["RON 59.41", 59.41],
+        ["59,41", 59.41],
+        ["1.234,56 RON", 1234.56],
+        ["1,234.56", 1234.56],
+        ["1 234,5", 1234.5],
+      ])("adds %j as %d", async (amount, expected) => {
+        const result = await call("add_expense", { ...fuel, amount });
+
+        expect(result.isError).toBeFalsy();
+        expect(expenses.create).toHaveBeenCalledWith("owner", expect.objectContaining({ amount: expected }));
+        expect(expenses.create.mock.calls[0][1]).not.toHaveProperty("amountCurrency");
+      });
+
+      it("updates with a decimal comma and the account currency", async () => {
+        repositories.expenses.expenses.set("owner", [stored]);
+        const result = await call("update_expense", { id: ID, amount: "59,41 RON" });
+
+        expect(result.isError).toBeFalsy();
+        expect(expenses.update).toHaveBeenCalledWith("owner", ID, { amount: 59.41 });
+      });
+
+      it.each(["add_expense", "update_expense"])("%s refuses an amount in another currency, unconverted", async (tool) => {
+        const result = await call(tool, { ...fuel, id: ID, amount: "59,41 EUR" });
+
+        expect(result.isError).toBe(true);
+        expect(result.body.fieldErrors.amount).toEqual(["The amount is in EUR, but this account records RON. Convert it first."]);
+        expect(expenses.create).not.toHaveBeenCalled();
+        expect(expenses.update).not.toHaveBeenCalled();
+      });
+
+      it.each(["1,234", "12,345 RON", "59,41 RON EUR", "abc", "59 dollars"])("refuses %j rather than guess", async (amount) => {
+        const result = await call("add_expense", { ...fuel, amount });
+
+        expect(result.isError).toBe(true);
+        expect(result.body.fieldErrors.amount).toBeDefined();
+        expect(expenses.create).not.toHaveBeenCalled();
+      });
+    });
+
     it("tells the client the amount takes a number or text of at most two decimals", async () => {
       const client = await connect();
       const { tools } = await client.listTools();
